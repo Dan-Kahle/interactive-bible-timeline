@@ -6,7 +6,12 @@
 //                  "approximate" - debated but a mainstream academic estimate
 //                  "textual"     - derived from biblical text (Genesis 5/11 ages, etc.)
 //                                  rather than independent historical evidence
+//                  "estimated"   - best guess: the text gives no dates or ages, so the
+//                                  years are placed by genealogy and context
 //                  "legendary"   - figure not historically attested; date is symbolic
+//
+// data-more.js adds further people and events; data-details.js adds name
+// meanings, tribes, places, key verses, dating notes and date corrections.
 //
 // Chronology choices (academic mainstream):
 //   - Late-date Exodus (~1250 BC), Conquest (~1200 BC)
@@ -121,7 +126,7 @@ BibleTimeline.people.push(
     birthYear: -3313, deathYear: -2344, textualAge: 969,
     dateCertainty: "textual", era: "primeval", category: "patriarch", testament: "OT",
     book: "Genesis", references: ["Genesis 5:21-27"],
-    parents: ["enoch"], children: ["lamech"],
+    parents: ["enoch"], children: ["lamech-sethite"],
     description: "Longest-lived figure in the Bible at 969 years. By the Masoretic chronology he dies the year of the Flood.",
     tags: ["genealogy", "longest-lived"]
   },
@@ -321,7 +326,7 @@ BibleTimeline.people.push(
     dateCertainty: "approximate", era: "patriarchal", category: "patriarch", testament: "OT",
     book: "Genesis", references: ["Genesis 25:19 - 50:14"],
     parents: ["isaac", "rebekah"], spouses: ["leah", "rachel", "bilhah", "zilpah"],
-    children: ["reuben", "simeon", "levi", "judah", "dan", "naphtali", "gad", "asher", "issachar", "zebulun", "joseph", "benjamin", "dinah"],
+    children: ["reuben", "simeon-jacob", "levi", "judah", "dan", "naphtali", "gad", "asher", "issachar", "zebulun", "joseph", "benjamin", "dinah"],
     description: "Younger twin of Esau; obtained the birthright and blessing. Wrestled with God at Peniel and was renamed Israel. Father of the twelve tribes; moved to Egypt during the famine.",
     tags: ["twelve-tribes", "israel"]
   },
@@ -330,7 +335,7 @@ BibleTimeline.people.push(
     birthYear: -1820, deathYear: null, textualAge: null,
     dateCertainty: "approximate", era: "patriarchal", category: "matriarch", testament: "OT",
     book: "Genesis", references: ["Genesis 29-30", "Genesis 49:31"],
-    spouses: ["jacob"], children: ["reuben", "simeon", "levi", "judah", "issachar", "zebulun", "dinah"],
+    spouses: ["jacob"], children: ["reuben", "simeon-jacob", "levi", "judah", "issachar", "zebulun", "dinah"],
     description: "Elder daughter of Laban. Married to Jacob through Laban's deception. Mother of six tribes including Judah (royal line) and Levi (priestly line).",
     tags: ["matriarch"]
   },
@@ -349,7 +354,7 @@ BibleTimeline.people.push(
     dateCertainty: "approximate", era: "patriarchal", category: "patriarch", testament: "OT",
     book: "Genesis", references: ["Genesis 30:22-24", "Genesis 37-50"],
     parents: ["jacob", "rachel"], spouses: ["asenath"],
-    children: ["manasseh", "ephraim"],
+    children: ["manasseh-joseph", "ephraim"],
     description: "Favored son of Jacob. Sold into Egyptian slavery by his brothers, rose to be vizier of Egypt, and saved his family from famine. His sons Ephraim and Manasseh became two of the twelve tribes.",
     tags: ["egypt", "twelve-tribes", "famine"]
   },
@@ -453,15 +458,6 @@ BibleTimeline.people.push(
     tags: ["matriarch"]
   },
   {
-    id: "leah", name: "Leah",
-    birthYear: -1805, deathYear: null, textualAge: null,
-    dateCertainty: "approximate", era: "patriarchal", category: "matriarch", testament: "OT",
-    book: "Genesis", references: ["Genesis 29-35"],
-    spouses: ["jacob"], children: ["reuben", "simeon-jacob", "levi", "judah", "issachar", "zebulun", "dinah"],
-    description: "First wife of Jacob. Mother of six sons and a daughter who became mothers of six tribes of Israel.",
-    tags: ["matriarch"]
-  },
-  {
     id: "bilhah", name: "Bilhah",
     birthYear: -1810, deathYear: null, textualAge: null,
     dateCertainty: "approximate", era: "patriarchal", category: "matriarch", testament: "OT",
@@ -524,7 +520,7 @@ BibleTimeline.people.push(
     birthYear: -1353, deathYear: -1230, textualAge: 123,
     dateCertainty: "approximate", era: "exodus", category: "priest", testament: "OT",
     book: "Exodus", references: ["Exodus 4-40", "Leviticus 8-10", "Numbers 20:22-29"],
-    parents: ["amram", "jochebed"], children: ["nadab", "abihu", "eleazar", "ithamar"],
+    parents: ["amram", "jochebed"], children: ["nadab-priest", "abihu", "eleazar", "ithamar"],
     description: "Older brother of Moses; first High Priest of Israel. Spoke for Moses before Pharaoh. Made the golden calf at Sinai. Died on Mount Hor.",
     tags: ["priest", "exodus", "high-priest"]
   },
@@ -796,7 +792,6 @@ BibleTimeline.people.push(
     birthYear: -1120, deathYear: -1098, textualAge: null,
     dateCertainty: "textual", era: "judges", category: "judge", testament: "OT",
     book: "Judges", references: ["Judges 10:3-5"],
-    children: ["jair-30-sons"],
     description: "Judge from Gilead. Judged Israel 22 years. Had 30 sons who rode 30 donkeys and governed 30 towns.",
     tags: ["judge", "gilead"]
   },
@@ -1851,23 +1846,6 @@ BibleTimeline.people.push(
     tags: []
   },
   {
-    id: "herod-great", name: "Herod the Great",
-    birthYear: -73, deathYear: -4, textualAge: 69,
-    dateCertainty: "firm", era: "second-temple", category: "foreign-king", testament: "NT",
-    book: "Matthew", references: ["Matthew 2", "Luke 1:5"], reignStart: -37, reignEnd: -4,
-    description: "King of Judea under Rome. Built the Second Temple. Murdered his wife and sons. Attempted to kill the infant Jesus. Died in Jericho.",
-    tags: ["king", "judea", "temple", "cruel"]
-  },
-  {
-    id: "herod-antipas", name: "Herod Antipas",
-    birthYear: -20, deathYear: 39, textualAge: null,
-    dateCertainty: "firm", era: "nt-gospels", category: "foreign-king", testament: "NT",
-    book: "Matthew", references: ["Matthew 14", "Mark 6", "Luke 3:19-20"], reignStart: -4, reignEnd: 39,
-    parents: ["herod-great"], spouses: ["herodias"], children: null,
-    description: "Son of Herod the Great; tetrarch of Galilee. Married Herodias (his brother's wife). Imprisoned John the Baptist; ordered his beheading.",
-    tags: ["tetrarch", "galilee"]
-  },
-  {
     id: "herodias", name: "Herodias",
     birthYear: -5, deathYear: 39, textualAge: null,
     dateCertainty: "approximate", era: "nt-gospels", category: "other", testament: "NT",
@@ -1875,14 +1853,6 @@ BibleTimeline.people.push(
     spouses: ["herod-antipas"], children: null,
     description: "Wife of Herod Antipas (her uncle's son). Demanded the beheading of John the Baptist after her daughter danced before Herod.",
     tags: []
-  },
-  {
-    id: "pontius-pilate", name: "Pontius Pilate",
-    birthYear: -25, deathYear: 36, textualAge: null,
-    dateCertainty: "firm", era: "nt-gospels", category: "foreign-king", testament: "NT",
-    book: "Matthew", references: ["Matthew 27", "Mark 15", "Luke 23", "John 18-19"],
-    description: "Roman prefect of Judea 26-36 AD. Presided over the trial of Jesus; reluctantly authorized the crucifixion.",
-    tags: ["prefect", "rome", "passion"]
   },
   {
     id: "elkanah", name: "Elkanah",
@@ -2189,13 +2159,14 @@ BibleTimeline.events.push(
     tags: ["baptism"]
   },
   {
-    id: "crucifixion", name: "Crucifixion and Resurrection",
+    id: "crucifixion", name: "Crucifixion",
     year: 30, endYear: null,
     dateCertainty: "approximate", category: "event", testament: "NT",
-    references: ["Four Gospels", "1 Corinthians 15"],
-    participants: ["jesus", "pontius-pilate", "caiaphas"],
-    description: "Jesus crucified under Pontius Pilate at Passover; rose on the third day. Either AD 30 (used here) or AD 33 - both fit the data.",
-    tags: ["passion", "resurrection", "passover"]
+    references: ["Matthew 27", "Mark 15", "Luke 23", "John 19"],
+    participants: ["jesus", "pontius-pilate", "caiaphas", "annas", "herod-antipas", "barabbas", "simon-cyrene", "mary", "john-apostle", "joseph-arimathea", "nicodemus"],
+    location: "Golgotha, outside Jerusalem",
+    description: "Jesus is tried before the Sanhedrin and Pontius Pilate and crucified at Passover between two criminals; he is buried the same evening in a borrowed tomb. Either AD 30 (used here) or AD 33 - both fit the data.",
+    tags: ["passion", "passover"]
   },
   {
     id: "ascension", name: "Ascension",

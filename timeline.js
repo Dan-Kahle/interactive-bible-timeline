@@ -1,1000 +1,1006 @@
-// Interactive Bible Timeline — renderer
+// Interactive Bible Timeline - renderer
 //
-// Year scale is piecewise:
-//   Primeval band  (-4500 to -2100 BC) compressed
-//   Historical band(-2100 to +110 AD)  normal
-//
-// Desktop: bar chart with column-packed people. Event labels live in a
-//   dedicated column to the right of all people, with vertical stagger so
-//   their labels never overlap each other or the people bars.
-// Mobile (<768px): single-column chronological card list with sticky era
-//   headers, intersection-observer entrance animations, bottom-sheet detail.
+// The page is a sequence of era "chapters". Each chapter draws a horizontal
+// lifespan chart: one row per person, event or book, sharing a year axis for
+// that era. A "Cards" view shows the same people as a grid of summaries.
+// Selecting anything opens the detail panel.
 
 (function () {
   "use strict";
 
-  // ── Scale ────────────────────────────────────────────────────────────────
-  const TIMELINE_TOP   = 24;
-  const PRIMEVAL_START = -4500;
-  const PRIMEVAL_END   = -2100;
-  const HISTORICAL_END = 110;
-  const BASE_PX_PRIMEVAL   = 0.5;
-  const BASE_PX_HISTORICAL = 4;
-  let zoom = 1;
+  const BT = BibleTimeline;
+  const $ = (id) => document.getElementById(id);
 
-  const pxPrimeval   = () => BASE_PX_PRIMEVAL   * zoom;
-  const pxHistorical = () => BASE_PX_HISTORICAL * zoom;
+  // ── Eras ────────────────────────────────────────────────────────────────
+  // from/to bound the era proper; people may be born before or die after.
+  const ERAS = [
+    { id: "primeval", num: "I", title: "The Primeval Age", nav: "Primeval", from: -4000, to: -2100,
+      blurb: "Creation, the Fall, the Flood and Babel. Genesis 1-11 gives ten generations from Adam to Noah and ten more from Noah to Abraham, with lifespans that shrink from nine centuries to two." },
+    { id: "patriarchal", num: "II", title: "The Patriarchs", nav: "Patriarchs", from: -2100, to: -1450,
+      blurb: "Abraham leaves Mesopotamia on a promise of land, descendants and blessing. Four generations later his great-grandsons are settled in Egypt as the guests of a pharaoh." },
+    { id: "exodus", num: "III", title: "Egypt, Exodus and Wilderness", nav: "Exodus", from: -1450, to: -1210,
+      blurb: "Guests become slaves. Moses leads Israel out through the sea to Sinai, where a nation receives its law, its priesthood and its tabernacle - and then spends forty years in the desert." },
+    { id: "conquest", num: "IV", title: "The Conquest of Canaan", nav: "Conquest", from: -1210, to: -1180,
+      blurb: "Joshua takes Israel across the Jordan. Jericho and Ai fall, the land is divided among the tribes, and the covenant is renewed at Shechem." },
+    { id: "judges", num: "V", title: "The Time of the Judges", nav: "Judges", from: -1180, to: -1050,
+      blurb: "A loose league of tribes with no king. Again and again Israel falls away, is oppressed by a neighbour, cries out, and is rescued by a judge - 'everyone did what was right in his own eyes'." },
+    { id: "united-monarchy", num: "VI", title: "The United Kingdom", nav: "United Kingdom", from: -1050, to: -931,
+      blurb: "Saul, David and Solomon. Jerusalem becomes the capital, the ark comes home, the temple is built, and Israel reaches the height of its power - for about seventy years." },
+    { id: "divided-monarchy", num: "VII", title: "The Divided Kingdom", nav: "Divided Kingdom", from: -931, to: -586,
+      blurb: "Ten tribes break away. Israel in the north runs through nine dynasties before Assyria ends it in 722 BC; Judah in the south keeps David's line until Babylon burns Jerusalem in 586. This is the age of the prophets." },
+    { id: "exile", num: "VIII", title: "The Babylonian Exile", nav: "Exile", from: -586, to: -538,
+      blurb: "Temple, king and land are gone. In Babylon the exiles collect their scriptures, learn to worship without sacrifice, and wait." },
+    { id: "post-exile", num: "IX", title: "Return and Restoration", nav: "Return", from: -538, to: -400,
+      blurb: "Cyrus of Persia sends the exiles home. A second, smaller temple goes up, Ezra teaches the law, Nehemiah rebuilds the walls, and the voice of prophecy falls silent." },
+    { id: "second-temple", num: "X", title: "Between the Testaments", nav: "Between the Testaments", from: -400, to: -6,
+      blurb: "Four centuries the Protestant Old Testament does not narrate: Alexander, the Ptolemies and Seleucids, the Maccabean revolt, a century of Jewish independence, and then Rome and Herod." },
+    { id: "nt-gospels", num: "XI", title: "The Life of Jesus", nav: "Life of Jesus", from: -6, to: 31,
+      blurb: "Born under Augustus, crucified under Tiberius. A public ministry of about three years in Galilee and Judea, told four times over." },
+    { id: "early-church", num: "XII", title: "The Early Church", nav: "Early Church", from: 31, to: 100,
+      blurb: "From a room in Jerusalem to the capital of the empire in thirty years. Peter, Paul and the others carry the message across the Roman world; the New Testament is written; the temple falls." }
+  ];
+  const eraById = {};
+  ERAS.forEach((e) => { eraById[e.id] = e; });
+  const EVENT_ERA = { "judges-period": "judges", "pentecost": "early-church", "intertestamental": "second-temple" };
 
-  function yearToY(year) {
-    if (year <= PRIMEVAL_END) return TIMELINE_TOP + (year - PRIMEVAL_START) * pxPrimeval();
-    const primevalPx = (PRIMEVAL_END - PRIMEVAL_START) * pxPrimeval();
-    return TIMELINE_TOP + primevalPx + (year - PRIMEVAL_END) * pxHistorical();
+  function eraOfYear(y) {
+    let hit = ERAS[0];
+    for (const e of ERAS) if (y >= e.from) hit = e;
+    return hit.id;
   }
-  const totalHeight = () => yearToY(HISTORICAL_END) + 60;
 
+  // ── Categories ──────────────────────────────────────────────────────────
+  const CATS = {
+    "patriarch":    { label: "Patriarch",      plural: "Patriarchs" },
+    "matriarch":    { label: "Matriarch",      plural: "Matriarchs" },
+    "judge":        { label: "Judge",          plural: "Judges" },
+    "priest":       { label: "Priest",         plural: "Priests" },
+    "prophet":      { label: "Prophet",        plural: "Prophets" },
+    "king-judah":   { label: "King of Judah",  plural: "Kings of Judah" },
+    "king-israel":  { label: "King of Israel", plural: "Kings of Israel" },
+    "queen":        { label: "Queen",          plural: "Queens" },
+    "foreign-king": { label: "Foreign ruler",  plural: "Foreign rulers" },
+    "apostle":      { label: "Apostle",        plural: "Apostles" },
+    "messiah":      { label: "Messiah",        plural: "Messiah" },
+    "other":        { label: "Other figure",   plural: "Other figures" }
+  };
+  const CAT_ORDER = Object.keys(CATS);
+
+  // Row groups inside a chart, in display order.
+  const GROUPS = [
+    { id: "family",  title: "Family line",              cats: ["patriarch", "matriarch"] },
+    { id: "jesus",   title: "Jesus and the apostles",   cats: ["messiah", "apostle"] },
+    { id: "judges",  title: "Judges",                   cats: ["judge"] },
+    { id: "kj",      title: "Kings of Judah",           cats: ["king-judah"] },
+    { id: "ki",      title: "Kings of Israel",          cats: ["king-israel"] },
+    { id: "prophet", title: "Prophets",                 cats: ["prophet"] },
+    { id: "priest",  title: "Priests",                  cats: ["priest"] },
+    { id: "other",   title: "Other figures",            cats: ["other", "queen"] },
+    { id: "foreign", title: "Rulers of the nations",    cats: ["foreign-king"] }
+  ];
+  function groupsFor(eraId) {
+    if (eraId !== "united-monarchy") return GROUPS;
+    return GROUPS.filter((g) => g.id !== "ki").map((g) =>
+      g.id === "kj" ? { id: "kj", title: "Kings of all Israel", cats: ["king-judah", "king-israel"] } : g);
+  }
+
+  const CERTAINTY = {
+    firm:        { label: "Firm date",        text: "Fixed to within a few years by evidence outside the Bible as well as within it." },
+    approximate: { label: "Approximate",      text: "A mainstream scholarly estimate. The era is secure; the exact years are debated." },
+    estimated:   { label: "Best guess",       text: "The text gives no dates or ages for this person. The years are placed by genealogy and context." },
+    textual:     { label: "From the text",    text: "Taken from the Bible's own figures rather than independent historical evidence." },
+    legendary:   { label: "Not datable",      text: "Not attested outside the text and not tied to a datable event. The placement is conventional." }
+  };
+
+  const SECTION_LABELS = {
+    "torah": "Torah", "history": "History", "wisdom": "Wisdom and poetry",
+    "major-prophets": "Major prophet", "minor-prophets": "Minor prophet",
+    "gospels": "Gospel", "history-nt": "History", "epistles": "Letter", "apocalypse": "Apocalypse"
+  };
+
+  // ── Formatting ──────────────────────────────────────────────────────────
   function fmt(y) {
     if (y == null) return "?";
     return y < 0 ? Math.abs(y) + " BC" : "AD " + y;
   }
-  function fmtRange(a, b) {
-    if (a == null && b == null) return "";
-    if (b == null) return fmt(a) + " – ?";
-    if (a == null) return "? – " + fmt(b);
-    return fmt(a) + " – " + fmt(b);
+  function fmtSpan(a, b, qa, qb) {
+    const A = a < 0 ? Math.abs(a) : a, B = b < 0 ? Math.abs(b) : b;
+    const sa = A + (qa ? "?" : ""), sb = B + (qb ? "?" : "");
+    if (a < 0 && b < 0) return sa + "\u2013" + sb + " BC";
+    if (a > 0 && b > 0) return "AD " + sa + "\u2013" + sb;
+    return sa + " BC \u2013 AD " + sb;
+  }
+  function yearsBetween(a, b) {
+    return b - a - (a < 0 && b > 0 ? 1 : 0);   // there is no year 0
+  }
+  function circa(p) {
+    return (p.dateCertainty === "firm" || p.dateCertainty === "textual") ? "" : "c. ";
+  }
+  function lifeText(p) {
+    return circa(p) + fmtSpan(p.birthYear, p.deathYear, p.birthEst, p.deathEst);
+  }
+  function ageText(p) {
+    if (p.textualAge) return p.textualAge + " years";
+    const n = yearsBetween(p.birthYear, p.deathYear);
+    return (p.dateCertainty === "firm" && !p.birthEst && !p.deathEst ? "" : "about ") + n + " years";
+  }
+  function eventDateText(ev) {
+    const c = ev.dateCertainty === "firm" || ev.dateCertainty === "textual" ? "" : "c. ";
+    if (ev.endYear != null && ev.endYear !== ev.year) return c + fmtSpan(ev.year, ev.endYear);
+    return c + fmt(ev.year);
+  }
+  function esc(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+  function el(tag, cls, text) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
   }
 
-  // ── DOM ──────────────────────────────────────────────────────────────────
-  const $ = (id) => document.getElementById(id);
-  const yearAxis       = $("yearAxis");
-  const timelineEl     = $("timeline");
-  const timelineScroll = $("timelineScroll");
-  const detailPanel    = $("detailPanel");
-  const detailContent  = $("detailContent");
-  const detailScrim    = $("detailScrim");
-  const closeDetailBtn = $("closeDetail");
-  const menuToggle     = $("menuToggle");
-  const filterDrawer   = $("filterDrawer");
-  const drawerScrim    = $("drawerScrim");
-  const closeDrawerBtn = $("closeDrawer");
-  const searchInput    = $("search");
-  const eraContainer   = $("eraFilters");
-  const catContainer   = $("categoryFilters");
-  const toggleEvents   = $("toggleEvents");
-  const toggleTextual  = $("toggleTextual");
-  const toggleOT       = $("toggleOT");
-  const toggleNT       = $("toggleNT");
-  const zoomSlider     = $("zoom");
-  const zoomInBtn      = $("zoomIn");
-  const zoomOutBtn     = $("zoomOut");
-  const resetBtn       = $("resetFilters");
-  const themeToggle    = $("themeToggle");
-  const themeChips     = $("themeChips");
-  const topbar         = $("topbar");
-  const scrollProgress = $("scrollProgress");
-  const currentEraEl   = $("currentEra");
-  const scrollTopBtn   = $("scrollTopBtn");
+  // ── Data index ──────────────────────────────────────────────────────────
+  const byId = {}, eventById = {}, bookById = {};
+  BT.people.forEach((p) => { byId[p.id] = p; });
+  BT.events.forEach((ev) => {
+    eventById[ev.id] = ev;
+    ev._era = EVENT_ERA[ev.id] || eraOfYear(ev.year);
+  });
+  function isWorld(ev) { return ev.category === "world-empire" || ev.category === "world-event"; }
 
-  // ── Data index ───────────────────────────────────────────────────────────
-  const byId = {};
-  BibleTimeline.people.forEach((p) => { byId[p.id] = p; });
-  const eventById = {};
-  BibleTimeline.events.forEach((ev) => { eventById[ev.id] = ev; });
-  const bookById = {};
-  (BibleTimeline.books || []).forEach((b) => { bookById[b.id] = b; });
+  function bookSpan(b) {
+    let from = b.coversFrom, to = b.coversTo != null ? b.coversTo : b.coversFrom, written = false;
+    if (from == null || to - from < 2) {
+      from = b.writtenFrom != null ? b.writtenFrom : from;
+      to = b.writtenTo != null ? b.writtenTo : from;
+      written = true;
+    }
+    return { from, to: Math.max(to, from + 1), written };
+  }
+  (BT.books || []).forEach((b) => {
+    bookById[b.id] = b;
+    b._span = bookSpan(b);
+    b._era = eraOfYear(b._span.from);
+  });
 
-  // ── Filter state ─────────────────────────────────────────────────────────
+  // Search haystacks, built once
+  BT.people.forEach((p) => {
+    p._hay = [p.name, p.alsoKnownAs, p.tribe, p.place, p.role, p.meaning, p.book,
+      (CATS[p.category] || {}).label, (p.tags || []).join(" "), p.description].join(" ").toLowerCase();
+  });
+  BT.events.forEach((ev) => {
+    ev._hay = [ev.name, ev.location, (ev.tags || []).join(" "), ev.description].join(" ").toLowerCase();
+  });
+  (BT.books || []).forEach((b) => {
+    b._hay = [b.name, b.author, SECTION_LABELS[b.section], b.description].join(" ").toLowerCase();
+  });
+
+  // ── State ───────────────────────────────────────────────────────────────
   const state = {
-    search: "",
-    hiddenEras: new Set(),
-    hiddenCats: new Set(),
-    showEvents:  true,
-    showTextual: true,
-    showOT:      true,
-    showNT:      true,
-    showWorld:   true,   // non-biblical kingdoms / events
-    showBooks:   true,   // book brackets / chips
+    search: "", view: "chart",
+    hiddenEras: new Set(), hiddenCats: new Set(),
+    showEvents: true, showWorld: true, showBooks: true, showEst: true,
+    showOT: true, showNT: true
   };
-  function isWorld(ev) {
-    return ev.category === "world-empire" || ev.category === "world-event";
-  }
+  let selected = null;   // { kind, id }
 
-  // ── Column packing ───────────────────────────────────────────────────────
-  const COL_GAP   = 4;
-  const MIN_BAR_H = 14;
-  function colWidth() {
-    return window.innerWidth < 600 ? 90 : window.innerWidth < 1024 ? 110 : 130;
-  }
-  function assignColumns(people) {
-    const sorted = people.slice().sort((a, b) => a.birthYear - b.birthYear);
-    const ends = [];
-    sorted.forEach((p) => {
-      const death = p.deathYear != null ? p.deathYear : p.birthYear + 5;
-      let col = ends.findIndex((e) => e <= p.birthYear);
-      if (col === -1) { col = ends.length; ends.push(death); }
-      else ends[col] = death;
-      p._col = col;
-    });
-    return ends.length;
-  }
-
-  // ── Match predicates ─────────────────────────────────────────────────────
   function matchPerson(p) {
-    if (state.hiddenEras.has(p.era)) return false;
     if (state.hiddenCats.has(p.category)) return false;
     if (!state.showOT && p.testament === "OT") return false;
     if (!state.showNT && p.testament === "NT") return false;
-    if (!state.showTextual && p.dateCertainty === "textual") return false;
-    if (state.search) {
-      const q = state.search.toLowerCase();
-      const hay = [p.name, ...(p.tags||[]), p.book||"", p.description||""].join(" ").toLowerCase();
-      if (!hay.includes(q)) return false;
-    }
+    if (!state.showEst && p.dateCertainty === "estimated") return false;
+    if (state.search && p._hay.indexOf(state.search) === -1) return false;
     return true;
   }
   function matchEvent(ev) {
-    if (isWorld(ev)) {
-      if (!state.showWorld) return false;
-    } else {
-      if (!state.showEvents) return false;
-    }
+    if (isWorld(ev) ? !state.showWorld : !state.showEvents) return false;
     if (!state.showOT && ev.testament === "OT") return false;
     if (!state.showNT && ev.testament === "NT") return false;
-    if (state.search) {
-      const q = state.search.toLowerCase();
-      const hay = [ev.name, ...(ev.tags||[]), ev.description||""].join(" ").toLowerCase();
-      if (!hay.includes(q)) return false;
-    }
+    if (state.search && ev._hay.indexOf(state.search) === -1) return false;
     return true;
   }
+  function matchBook(b) {
+    if (!state.showBooks) return false;
+    if (!state.showOT && b.testament === "OT") return false;
+    if (!state.showNT && b.testament === "NT") return false;
+    if (state.search && b._hay.indexOf(state.search) === -1) return false;
+    return true;
+  }
+  function filtersActive() {
+    return state.hiddenEras.size || state.hiddenCats.size || !state.showEvents || !state.showWorld ||
+      !state.showBooks || !state.showEst || !state.showOT || !state.showNT;
+  }
 
-  // ── Filter chips ─────────────────────────────────────────────────────────
-  const ERA_ORDER = ["primeval","patriarchal","exodus","conquest","judges",
-    "united-monarchy","divided-monarchy","exile","post-exile","second-temple",
-    "nt-gospels","early-church"];
-  const CAT_ORDER = ["patriarch","matriarch","judge","priest","prophet",
-    "king-judah","king-israel","queen","foreign-king","apostle","messiah","other"];
+  // ── Axis ticks ──────────────────────────────────────────────────────────
+  function tickStep(span) {
+    const steps = [5, 10, 20, 25, 50, 100, 200, 250, 500];
+    for (const s of steps) if (span / s <= 9) return s;
+    return 1000;
+  }
+  function ticksFor(d0, d1) {
+    const step = tickStep(d1 - d0), out = [];
+    for (let y = Math.ceil(d0 / step) * step; y <= d1; y += step) {
+      const yy = y === 0 ? 1 : y;
+      if ((yy - d0) / (d1 - d0) > 0.985) continue;
+      out.push(yy);
+    }
+    return out;
+  }
 
-  function buildChips(container, values, hiddenSet) {
-    container.innerHTML = "";
-    values.forEach((v) => {
-      const chip = document.createElement("button");
-      chip.type = "button";
-      chip.className = "chip active";
-      chip.textContent = v.replace(/-/g, " ");
-      chip.dataset.value = v;
-      chip.addEventListener("click", () => {
-        if (hiddenSet.has(v)) { hiddenSet.delete(v); chip.classList.add("active"); }
-        else { hiddenSet.add(v); chip.classList.remove("active"); }
-        render();
+  // ── Chart building ──────────────────────────────────────────────────────
+  function pct(v) { return (Math.round(v * 1000) / 10) + "%"; }
+
+  function buildRow(kind, id, cls, name, sub, mark) {
+    const row = el("div", "row " + cls);
+    row.dataset.kind = kind;
+    row.dataset.id = id;
+    row.setAttribute("role", "button");
+    row.tabIndex = 0;
+    const label = el("div", "row-label");
+    label.appendChild(el("span", "row-name", name));
+    if (sub) label.appendChild(el("span", "row-sub", sub));
+    const track = el("div", "row-track");
+    track.appendChild(mark);
+    row.appendChild(label);
+    row.appendChild(track);
+    return row;
+  }
+
+  function buildChart(era, people, events, books) {
+    // Domain: the era itself, widened to hold every life shown in it.
+    let d0 = era.from, d1 = era.to;
+    people.forEach((p) => { d0 = Math.min(d0, p.birthYear); d1 = Math.max(d1, p.deathYear); });
+    events.forEach((ev) => { if (!isWorld(ev)) { d0 = Math.min(d0, ev.year); } });
+    const pad = (d1 - d0) * 0.015;
+    d0 -= pad; d1 += pad;
+    const span = d1 - d0;
+    const X = (y) => Math.min(1, Math.max(0, (y - d0) / span));
+
+    const chart = el("div", "chart");
+    chart.setAttribute("role", "group");
+    chart.setAttribute("aria-label", "Lifespans in " + era.title);
+
+    // Axis (sticky)
+    const axis = el("div", "chart-axis");
+    axis.appendChild(el("div", "chart-axis-label", "Year"));
+    const axisTrack = el("div", "chart-axis-track");
+    const ticks = ticksFor(d0, d1);
+    ticks.forEach((y) => {
+      const t = el("span", "tick", fmt(y));
+      t.style.left = pct(X(y));
+      axisTrack.appendChild(t);
+    });
+    axis.appendChild(axisTrack);
+    chart.appendChild(axis);
+
+    const body = el("div", "chart-body");
+
+    // Background layer: era band, gridlines, event hairlines
+    const grid = el("div", "chart-grid");
+    grid.setAttribute("aria-hidden", "true");
+    const band = el("div", "era-band");
+    band.style.left = pct(X(era.from));
+    band.style.width = pct(X(era.to) - X(era.from));
+    grid.appendChild(band);
+    ticks.forEach((y) => {
+      const g = el("div", "gridline");
+      g.style.left = pct(X(y));
+      grid.appendChild(g);
+    });
+    events.forEach((ev) => {
+      if (isWorld(ev) || (ev.endYear != null && ev.endYear !== ev.year)) return;
+      const g = el("div", "eventline");
+      g.dataset.event = ev.id;
+      g.style.left = pct(X(ev.year));
+      grid.appendChild(g);
+    });
+    body.appendChild(grid);
+
+    function addGroup(title, rows, cls) {
+      if (!rows.length) return;
+      const g = el("div", "group " + (cls || ""));
+      const h = el("h3", "group-title");
+      h.appendChild(el("span", null, title));
+      h.appendChild(el("span", "group-count", String(rows.length)));
+      g.appendChild(h);
+      rows.forEach((r) => g.appendChild(r));
+      body.appendChild(g);
+    }
+
+    function eventRow(ev) {
+      const isSpan = ev.endYear != null && ev.endYear !== ev.year;
+      let mark;
+      if (isSpan) {
+        mark = el("div", "span-mark");
+        const a = X(ev.year), b = X(ev.endYear);
+        mark.style.left = pct(a);
+        mark.style.width = pct(Math.max(b - a, 0.004));
+        if (ev.endYear > d1) mark.classList.add("open-end");
+        if (ev.year < d0) mark.classList.add("open-start");
+      } else {
+        mark = el("div", "point-mark");
+        mark.style.left = pct(X(ev.year));
+      }
+      return buildRow("event", ev.id, "row--event" + (isWorld(ev) ? " row--world" : ""),
+        ev.name, eventDateText(ev), mark);
+    }
+
+    // 1. Biblical events
+    addGroup("Events", events.filter((ev) => !isWorld(ev)).sort((a, b) => a.year - b.year).map(eventRow), "group--events");
+
+    // 2. People, grouped by role
+    groupsFor(era.id).forEach((g) => {
+      const list = people.filter((p) => g.cats.indexOf(p.category) !== -1)
+        .sort((a, b) => (a.reignStart != null && b.reignStart != null && g.id !== "foreign")
+          ? a.reignStart - b.reignStart || a.birthYear - b.birthYear
+          : a.birthYear - b.birthYear);
+      addGroup(g.title, list.map((p) => {
+        const bar = el("div", "bar cert-" + p.dateCertainty);
+        const a = X(p.birthYear), b = X(p.deathYear);
+        bar.style.left = pct(a);
+        bar.style.width = pct(b - a);
+        if (p.birthEst) bar.classList.add("est-start");
+        if (p.deathEst) bar.classList.add("est-end");
+        if (p.reignStart != null && p.reignEnd != null) {
+          bar.classList.add("has-reign");
+          const r = el("div", "reign");
+          const w = (b - a) || 1;
+          r.style.left = pct((X(p.reignStart) - a) / w);
+          r.style.width = pct(Math.max((X(p.reignEnd) - X(p.reignStart)) / w, 0.02));
+          bar.appendChild(r);
+        }
+        return buildRow("person", p.id, "row--person cat-" + p.category, p.name, lifeText(p), bar);
+      }));
+    });
+
+    // 3. World history
+    addGroup("World history", events.filter(isWorld).sort((a, b) => a.year - b.year).map(eventRow), "group--world");
+
+    // 4. Books
+    addGroup("Books of the Bible", books.slice().sort((a, b) => a.order - b.order).map((b) => {
+      const s = b._span;
+      const mark = el("div", "book-mark" + (s.written ? " book-mark--written" : ""));
+      const a = X(s.from), z = X(s.to);
+      mark.style.left = pct(a);
+      mark.style.width = pct(Math.max(z - a, 0.004));
+      if (s.to > d1) mark.classList.add("open-end");
+      return buildRow("book", b.id, "row--book", b.name,
+        (s.written ? "written " : "covers ") + "c. " + fmtSpan(s.from, s.to), mark);
+    }), "group--books");
+
+    chart.appendChild(body);
+    return chart;
+  }
+
+  // ── Cards view ──────────────────────────────────────────────────────────
+  function clip(s, n) { return s && s.length > n ? s.slice(0, n - 1).replace(/\s+\S*$/, "") + "\u2026" : (s || ""); }
+
+  function buildCards(era, people, events, books) {
+    const wrap = el("div", "cards-wrap");
+
+    const evs = events.slice().sort((a, b) => a.year - b.year);
+    if (evs.length) {
+      const list = el("ol", "event-list");
+      evs.forEach((ev) => {
+        const li = el("li", "event-item" + (isWorld(ev) ? " event-item--world" : ""));
+        li.dataset.kind = "event"; li.dataset.id = ev.id; li.tabIndex = 0;
+        li.setAttribute("role", "button");
+        li.appendChild(el("span", "event-item-date", eventDateText(ev)));
+        li.appendChild(el("span", "event-item-name", ev.name));
+        list.appendChild(li);
       });
-      container.appendChild(chip);
-    });
-  }
-  buildChips(eraContainer, ERA_ORDER, state.hiddenEras);
-  buildChips(catContainer, CAT_ORDER, state.hiddenCats);
-
-  // ── Year axis ────────────────────────────────────────────────────────────
-  const ERA_LABELS = [
-    { year: -4000, label: "Primeval" },
-    { year: -2000, label: "Patriarchal" },
-    { year: -1250, label: "Exodus / Conquest" },
-    { year: -1150, label: "Judges" },
-    { year: -1020, label: "United Kingdom" },
-    { year:  -931, label: "Divided Kingdom" },
-    { year:  -586, label: "Exile" },
-    { year:  -538, label: "Post-Exile" },
-    { year:     1, label: "New Testament" },
-  ];
-
-  function renderAxis() {
-    yearAxis.innerHTML = "";
-    yearAxis.style.height = totalHeight() + "px";
-
-    const ticks = [];
-    for (let y = -4500; y <= -2500; y += 500) ticks.push({ y, major: y % 1000 === 0 });
-    for (let y = -2000; y <= HISTORICAL_END; y += 100) ticks.push({ y, major: y % 500 === 0 });
-
-    ticks.forEach(({ y, major }) => {
-      const el = document.createElement("div");
-      el.className = "year-label" + (major ? " major" : "");
-      el.style.top = yearToY(y) + "px";
-      el.textContent = fmt(y);
-      yearAxis.appendChild(el);
-    });
-
-    ERA_LABELS.forEach(({ year, label }) => {
-      const el = document.createElement("div");
-      el.className = "era-label";
-      el.style.top = (yearToY(year) + 2) + "px";
-      el.textContent = label;
-      yearAxis.appendChild(el);
-    });
-  }
-
-  function renderGrid() {
-    [-4000,-3000,-2500,-2000,-1500,-1000,-500,1,100].forEach((y) => {
-      const el = document.createElement("div");
-      el.className = "grid-line major";
-      el.style.top = yearToY(y) + "px";
-      timelineEl.appendChild(el);
-    });
-    for (let y = -2000; y <= 100; y += 100) {
-      if (y % 500 === 0) continue;
-      const el = document.createElement("div");
-      el.className = "grid-line";
-      el.style.top = yearToY(y) + "px";
-      timelineEl.appendChild(el);
-    }
-  }
-
-  // ── Person bar ───────────────────────────────────────────────────────────
-  function makePersonEl(p) {
-    const cw = colWidth();
-    const el = document.createElement("div");
-    el.className = `person cat-${p.category} cert-${p.dateCertainty}${p.reignStart != null ? " has-reign" : ""}`;
-    el.dataset.id = p.id;
-    el.setAttribute("role", "button");
-    el.setAttribute("tabindex", "0");
-    el.setAttribute("aria-label", p.name + " (" + fmtRange(p.birthYear, p.deathYear) + ")");
-
-    const death = p.deathYear != null ? p.deathYear : p.birthYear + 5;
-    const top    = yearToY(p.birthYear);
-    const height = Math.max(MIN_BAR_H, yearToY(death) - top);
-
-    el.style.top    = top + "px";
-    el.style.height = height + "px";
-    el.style.left   = (p._col * (cw + COL_GAP)) + "px";
-    el.style.width  = cw + "px";
-
-    if (p.reignStart != null && p.reignEnd != null) {
-      const rTop = yearToY(p.reignStart) - top;
-      const rBot = yearToY(p.reignEnd)   - top;
-      el.style.setProperty("--reign-top",    rTop + "px");
-      el.style.setProperty("--reign-height", Math.max(0, rBot - rTop) + "px");
+      wrap.appendChild(list);
     }
 
-    const name = document.createElement("span");
-    name.className = "name";
-    name.textContent = p.name;
-    el.appendChild(name);
-
-    const years = document.createElement("span");
-    years.className = "years";
-    years.textContent = fmtRange(p.birthYear, p.deathYear) +
-      (p.textualAge ? " · " + p.textualAge + "yr" : "");
-    el.appendChild(years);
-
-    const activate = (e) => { e.stopPropagation(); selectPerson(p.id); };
-    el.addEventListener("click", activate);
-    el.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") activate(e); });
-    return el;
-  }
-
-  // ── Event band — line spans full width, label sits in dedicated column ──
-  // labelX is the X-coordinate (within .timeline) where event labels start.
-  // labelY may be different from the event's natural Y because of stagger
-  //   to prevent overlap. A connector is drawn from naturalY to labelY.
-  function makeEventEl(ev, labelX, labelY) {
-    const isSpan = ev.endYear != null && ev.endYear !== ev.year;
-    const naturalTop = yearToY(ev.year);
-    const naturalBot = isSpan ? yearToY(ev.endYear) : naturalTop;
-
-    const el = document.createElement("div");
-    el.className = "event-band"
-      + (isSpan ? " span" : "")
-      + (isWorld(ev) ? " world" : "");
-    el.dataset.id = ev.id;
-    el.style.top    = naturalTop + "px";
-    el.style.height = Math.max(2, naturalBot - naturalTop) + "px";
-
-    // The horizontal/vertical line at the event's true year
-    const line = document.createElement("div");
-    line.className = "event-line";
-    el.appendChild(line);
-
-    // If the label is staggered away from the natural Y, draw a small connector
-    if (Math.abs(labelY - naturalTop) > 2) {
-      const conn = document.createElement("div");
-      conn.className = "event-connector";
-      conn.style.left  = (labelX - 24) + "px";
-      conn.style.width = "24px";
-      conn.style.top   = (labelY - naturalTop + 10) + "px"; // align to label centre
-      el.appendChild(conn);
+    if (books.length) {
+      const bl = el("div", "book-chips");
+      bl.appendChild(el("span", "book-chips-label", "Books"));
+      books.slice().sort((a, b) => a.order - b.order).forEach((b) => {
+        const c = el("button", "book-chip", b.name);
+        c.type = "button"; c.dataset.kind = "book"; c.dataset.id = b.id;
+        bl.appendChild(c);
+      });
+      wrap.appendChild(bl);
     }
 
-    const label = document.createElement("div");
-    label.className = "event-label";
-    label.style.left = labelX + "px";
-    label.style.top  = (labelY - naturalTop) + "px";
-    label.textContent = ev.name + " · " +
-      (isSpan ? fmt(ev.year) + "–" + fmt(ev.endYear) : fmt(ev.year));
-    label.addEventListener("click", (e) => { e.stopPropagation(); selectEvent(ev.id); });
-    el.appendChild(label);
-
-    return el;
+    const grid = el("div", "cards");
+    people.slice().sort((a, b) => a.birthYear - b.birthYear).forEach((p) => {
+      const card = el("article", "card cat-" + p.category);
+      card.dataset.kind = "person"; card.dataset.id = p.id; card.tabIndex = 0;
+      card.setAttribute("role", "button");
+      const top = el("div", "card-top");
+      top.appendChild(el("span", "swatch"));
+      top.appendChild(el("span", "card-cat", p.role ? p.role.split(";")[0] : CATS[p.category].label));
+      card.appendChild(top);
+      card.appendChild(el("h3", "card-name", p.name));
+      card.appendChild(el("div", "card-dates", lifeText(p) + " \u00b7 " + ageText(p)));
+      card.appendChild(el("p", "card-desc", clip(p.description, 170)));
+      const meta = [];
+      if (p.tribe) meta.push(p.tribe);
+      if (p.place) meta.push(p.place.split(";")[0]);
+      if (meta.length) card.appendChild(el("div", "card-meta", meta.join(" \u00b7 ")));
+      grid.appendChild(card);
+    });
+    wrap.appendChild(grid);
+    return wrap;
   }
 
-  // ── Breakpoint + render dispatch ─────────────────────────────────────────
-  const isMobile = () => window.innerWidth < 768;
-  let selectedId = null;
+  // ── Render ──────────────────────────────────────────────────────────────
+  const chaptersEl = $("chapters");
+  const eraNav = $("eraNav");
+  const resultNote = $("resultNote");
+  let spy = null;
 
   function render() {
-    if (isMobile()) renderMobileList();
-    else renderDesktop();
-  }
+    chaptersEl.innerHTML = "";
+    eraNav.innerHTML = "";
+    let nPeople = 0, nEvents = 0, nBooks = 0;
+    const shown = [];
 
-  // ── Desktop bar-chart render ─────────────────────────────────────────────
-  // ── Book bracket helpers (desktop) ───────────────────────────────────────
-  const BOOK_COL_W = 56;
-  const BOOK_GAP   = 3;
+    ERAS.forEach((era) => {
+      if (state.hiddenEras.has(era.id)) return;
+      const people = BT.people.filter((p) => p.era === era.id && matchPerson(p));
+      const events = BT.events.filter((ev) => ev._era === era.id && matchEvent(ev));
+      const books = (BT.books || []).filter((b) => b._era === era.id && matchBook(b));
+      if (!people.length && !events.length && !books.length) return;
+      nPeople += people.length; nEvents += events.length; nBooks += books.length;
+      shown.push(era);
 
-  function bookSpan(b) {
-    // Visualize as covered period for narrative books; for wisdom & epistles
-    // where coversFrom == coversTo or coverage is single year, use writtenFrom..writtenTo.
-    let from = b.coversFrom, to = b.coversTo ?? b.coversFrom;
-    if (from == null) { from = b.writtenFrom; to = b.writtenTo ?? b.writtenFrom; }
-    if (to - from < 2) {
-      from = b.writtenFrom ?? from;
-      to   = b.writtenTo   ?? to;
-    }
-    return { from, to: Math.max(to, from + 2) };
-  }
+      const sec = el("section", "chapter");
+      sec.id = "era-" + era.id;
+      sec.dataset.era = era.id;
 
-  function visibleBooks() {
-    if (!state.showBooks) return [];
-    return (BibleTimeline.books || []).filter((b) => {
-      if (!state.showOT && b.testament === "OT") return false;
-      if (!state.showNT && b.testament === "NT") return false;
-      if (state.search) {
-        const q = state.search.toLowerCase();
-        const hay = [b.name, b.section||"", b.author||"", b.description||""].join(" ").toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
-  }
+      const head = el("header", "chapter-head");
+      head.appendChild(el("div", "chapter-num", era.num));
+      const ht = el("div", "chapter-titles");
+      ht.appendChild(el("h2", null, era.title));
+      ht.appendChild(el("p", "chapter-range", (era.id === "primeval" ? "before " + fmt(era.to) : "c. " + fmtSpan(era.from, era.to))));
+      head.appendChild(ht);
+      const counts = [];
+      if (people.length) counts.push(people.length + (people.length === 1 ? " person" : " people"));
+      if (events.length) counts.push(events.length + (events.length === 1 ? " event" : " events"));
+      if (books.length) counts.push(books.length + (books.length === 1 ? " book" : " books"));
+      head.appendChild(el("p", "chapter-count", counts.join(" \u00b7 ")));
+      sec.appendChild(head);
+      sec.appendChild(el("p", "chapter-blurb", era.blurb));
 
-  function assignBookColumns(books) {
-    const sorted = books.slice().sort((a, b) => bookSpan(a).from - bookSpan(b).from);
-    const ends = [];
-    sorted.forEach((b) => {
-      const s = bookSpan(b);
-      let col = ends.findIndex((e) => e <= s.from);
-      if (col === -1) { col = ends.length; ends.push(s.to); }
-      else ends[col] = s.to;
-      b._bcol = col;
-    });
-    return ends.length;
-  }
+      sec.appendChild(state.view === "chart"
+        ? buildChart(era, people, events, books)
+        : buildCards(era, people, events, books));
+      chaptersEl.appendChild(sec);
 
-  function makeBookEl(b) {
-    const s = bookSpan(b);
-    const top  = yearToY(s.from);
-    const bot  = yearToY(s.to);
-    const el   = document.createElement("div");
-    el.className = `book book--${b.section}`;
-    el.dataset.id = b.id;
-    el.setAttribute("role", "button");
-    el.setAttribute("tabindex", "0");
-    el.setAttribute("aria-label", `${b.name} (${b.testament})`);
-    el.style.top    = top + "px";
-    el.style.height = Math.max(20, bot - top) + "px";
-    el.style.left   = (b._bcol * (BOOK_COL_W + BOOK_GAP)) + "px";
-    el.style.width  = BOOK_COL_W + "px";
-
-    const label = document.createElement("div");
-    label.className = "book__label";
-    label.textContent = b.name;
-    el.appendChild(label);
-
-    const activate = (e) => { e.stopPropagation(); selectBook(b.id); };
-    el.addEventListener("click", activate);
-    el.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" || e.key === " ") activate(e);
-    });
-    return el;
-  }
-
-  function renderDesktop() {
-    timelineScroll.classList.remove("mobile-mode");
-    timelineEl.classList.remove("list-view");
-    yearAxis.style.display = "";
-    timelineEl.innerHTML = "";
-    timelineEl.style.height = totalHeight() + "px";
-
-    renderGrid();
-
-    // Books lane on the left
-    const books    = visibleBooks();
-    const bookCols = assignBookColumns(books);
-    const booksLaneW = bookCols > 0 ? bookCols * (BOOK_COL_W + BOOK_GAP) + 8 : 0;
-
-    const visible = BibleTimeline.people.filter(matchPerson);
-    const cols    = assignColumns(visible);
-    const cw      = colWidth();
-
-    // Event-label column starts after the rightmost person column
-    const peopleStartX = booksLaneW;
-    const eventLabelX  = peopleStartX + cols * (cw + COL_GAP) + 16;
-    const minW = eventLabelX + 320;
-    timelineEl.style.minWidth = minW + "px";
-
-    // Books first (behind)
-    books.forEach((b) => timelineEl.appendChild(makeBookEl(b)));
-
-    // Append people, shifted right by booksLaneW
-    visible.forEach((p) => {
-      const el = makePersonEl(p);
-      el.style.left = (peopleStartX + p._col * (cw + COL_GAP)) + "px";
-      timelineEl.appendChild(el);
+      const a = el("a", "era-link", era.nav);
+      a.href = "#era-" + era.id;
+      a.dataset.era = era.id;
+      eraNav.appendChild(a);
     });
 
-    // Smart event label placement: sort by year, push labels down if too close
-    const LABEL_MIN_GAP = 26;
-    let lastLabelY = -Infinity;
-
-    BibleTimeline.events
-      .filter(matchEvent)
-      .sort((a, b) => a.year - b.year)
-      .forEach((ev) => {
-        const naturalY = yearToY(ev.year);
-        const labelY = Math.max(naturalY, lastLabelY + LABEL_MIN_GAP);
-        lastLabelY = labelY;
-        timelineEl.appendChild(makeEventEl(ev, eventLabelX, labelY));
-      });
-
-    if (selectedId) {
-      const sel = timelineEl.querySelector(`.person[data-id="${selectedId}"]`);
-      if (sel) sel.classList.add("selected");
+    if (!shown.length) {
+      const empty = el("div", "empty");
+      empty.appendChild(el("h2", null, "Nothing matches"));
+      empty.appendChild(el("p", null, state.search
+        ? "No person, event or book matches \u201c" + state.search + "\u201d with the current filters."
+        : "Every era or role is switched off. Turn some back on in Filters."));
+      const b = el("button", "btn", "Clear search and filters");
+      b.type = "button";
+      b.addEventListener("click", resetAll);
+      empty.appendChild(b);
+      chaptersEl.appendChild(empty);
     }
 
-    renderAxis();
-  }
-
-  // ── Mobile list-view render ──────────────────────────────────────────────
-  const ERA_DISPLAY = {
-    "primeval":         "Primeval Era",
-    "patriarchal":      "Patriarchs",
-    "exodus":           "Exodus & Wilderness",
-    "conquest":         "Conquest of Canaan",
-    "judges":           "Period of the Judges",
-    "united-monarchy":  "United Kingdom",
-    "divided-monarchy": "Divided Kingdom",
-    "exile":            "Babylonian Exile",
-    "post-exile":       "Return & Restoration",
-    "second-temple":    "Second Temple Period",
-    "nt-gospels":       "Gospels & Jesus' Life",
-    "early-church":     "Early Church",
-  };
-  const ERA_BOUNDS = {
-    "primeval":         [-4500, -2100],
-    "patriarchal":      [-2100, -1500],
-    "exodus":           [-1500, -1200],
-    "conquest":         [-1210, -1180],
-    "judges":           [-1200, -1050],
-    "united-monarchy":  [-1050, -931],
-    "divided-monarchy": [-931,  -586],
-    "exile":            [-586,  -538],
-    "post-exile":       [-538,  -400],
-    "second-temple":    [-400,    -5],
-    "nt-gospels":       [-5,      35],
-    "early-church":     [30,     110],
-  };
-
-  function booksCoveringEra(era) {
-    const bounds = ERA_BOUNDS[era];
-    if (!bounds || !state.showBooks) return [];
-    const [from, to] = bounds;
-    return (BibleTimeline.books || []).filter((b) => {
-      if (!state.showOT && b.testament === "OT") return false;
-      if (!state.showNT && b.testament === "NT") return false;
-      const bf = b.coversFrom ?? b.writtenFrom;
-      const bt = b.coversTo   ?? b.writtenTo ?? bf;
-      if (bf == null) return false;
-      return bf <= to && bt >= from;
-    });
-  }
-
-  function renderMobileList() {
-    timelineScroll.classList.add("mobile-mode");
-    yearAxis.style.display = "none";
-    timelineEl.classList.add("list-view");
-    timelineEl.style.height = "";
-    timelineEl.style.minWidth = "";
-    timelineEl.innerHTML = "";
-
-    const items = [];
-    BibleTimeline.people.forEach((p) => {
-      if (matchPerson(p)) items.push({ type: "person", year: p.birthYear ?? 0, data: p });
-    });
-    BibleTimeline.events.forEach((ev) => {
-      if (matchEvent(ev)) items.push({ type: "event", year: ev.year, data: ev });
-    });
-    items.sort((a, b) => a.year - b.year);
-
-    if (items.length === 0) {
-      const empty = document.createElement("p");
-      empty.className = "list-empty";
-      empty.textContent = "No results. Try adjusting your filters or search.";
-      timelineEl.appendChild(empty);
-      return;
+    if (state.search || filtersActive()) {
+      resultNote.hidden = false;
+      resultNote.textContent = "Showing " + nPeople + " people, " + nEvents + " events and " + nBooks + " books" +
+        (state.search ? " matching \u201c" + state.search + "\u201d" : " with filters applied") + ".";
+    } else {
+      resultNote.hidden = true;
     }
+    $("filterDot").hidden = !filtersActive();
 
-    const topbarH = topbar?.offsetHeight ?? 104;
-    let lastEra = null;
-
-    items.forEach((item) => {
-      const era = item.type === "person" ? item.data.era : null;
-      if (era && era !== lastEra) {
-        lastEra = era;
-        const heading = document.createElement("div");
-        heading.className = "list-era-head";
-        heading.style.top = topbarH + "px";
-        heading.dataset.era = era;
-
-        const eraName = document.createElement("span");
-        eraName.className = "list-era-head__name";
-        eraName.textContent = ERA_DISPLAY[era] ?? era.replace(/-/g, " ");
-        heading.appendChild(eraName);
-
-        // Books covering this era — small horizontal scroll of chips
-        const books = booksCoveringEra(era);
-        if (books.length) {
-          const chips = document.createElement("div");
-          chips.className = "list-era-head__books";
-          books.forEach((b) => {
-            const chip = document.createElement("button");
-            chip.type = "button";
-            chip.className = `book-chip book-chip--${b.section}`;
-            chip.textContent = b.name;
-            chip.addEventListener("click", (e) => {
-              e.stopPropagation();
-              selectBook(b.id);
-            });
-            chips.appendChild(chip);
-          });
-          heading.appendChild(chips);
-        }
-
-        timelineEl.appendChild(heading);
-      }
-      const card = item.type === "person"
-        ? makePersonCard(item.data)
-        : makeEventCard(item.data);
-      timelineEl.appendChild(card);
-    });
-
-    setupRevealObserver();
-    setupEraScrollObserver();
+    applySelection();
+    setupSpy();
   }
 
-  function makePersonCard(p) {
-    const card = document.createElement("div");
-    card.className = `list-card list-card--${p.category}`;
-    card.dataset.id = p.id;
-    card.dataset.era = p.era;
-    if (selectedId === p.id) card.classList.add("selected");
-
-    const left = document.createElement("div");
-    left.className = "list-card__left";
-    const dot = document.createElement("div");
-    dot.className = "list-card__dot";
-    left.appendChild(dot);
-    const line = document.createElement("div");
-    line.className = "list-card__line";
-    left.appendChild(line);
-
-    const body = document.createElement("div");
-    body.className = "list-card__body";
-
-    const yearBadge = document.createElement("span");
-    yearBadge.className = "list-card__year";
-    yearBadge.textContent = fmt(p.birthYear);
-
-    const catBadge = document.createElement("span");
-    catBadge.className = `list-card__cat cat-badge--${p.category}`;
-    catBadge.textContent = (p.category ?? "").replace(/-/g, " ");
-
-    const badgeRow = document.createElement("div");
-    badgeRow.className = "list-card__badges";
-    badgeRow.appendChild(yearBadge);
-    badgeRow.appendChild(catBadge);
-
-    const name = document.createElement("div");
-    name.className = "list-card__name";
-    name.textContent = p.name;
-
-    const dates = document.createElement("div");
-    dates.className = "list-card__dates";
-    dates.textContent = fmtRange(p.birthYear, p.deathYear) +
-      (p.textualAge ? ` · ${p.textualAge} yrs` : "");
-
-    body.appendChild(badgeRow);
-    body.appendChild(name);
-    body.appendChild(dates);
-
-    if (p.description) {
-      const desc = document.createElement("div");
-      desc.className = "list-card__desc";
-      desc.textContent = p.description.length > 140
-        ? p.description.slice(0, 137) + "…"
-        : p.description;
-      body.appendChild(desc);
-    }
-
-    card.appendChild(left);
-    card.appendChild(body);
-
-    card.addEventListener("click", () => {
-      selectedId = p.id;
-      timelineEl.querySelectorAll(".list-card.selected")
-        .forEach((el) => el.classList.remove("selected"));
-      card.classList.add("selected");
-      openDetail(personDetailHTML(p));
-    });
-    return card;
-  }
-
-  function makeEventCard(ev) {
-    const card = document.createElement("div");
-    card.className = "list-card list-card--event";
-
-    const left = document.createElement("div");
-    left.className = "list-card__left";
-    const dot = document.createElement("div");
-    dot.className = "list-card__dot list-card__dot--event";
-    left.appendChild(dot);
-    const line = document.createElement("div");
-    line.className = "list-card__line";
-    left.appendChild(line);
-
-    const body = document.createElement("div");
-    body.className = "list-card__body";
-
-    const isSpan = ev.endYear != null && ev.endYear !== ev.year;
-    const yearBadge = document.createElement("span");
-    yearBadge.className = "list-card__year";
-    yearBadge.textContent = isSpan ? fmt(ev.year) + " – " + fmt(ev.endYear) : fmt(ev.year);
-
-    const catBadge = document.createElement("span");
-    catBadge.className = "list-card__cat cat-badge--event";
-    catBadge.textContent = (ev.category ?? "event").replace(/-/g, " ");
-
-    const badgeRow = document.createElement("div");
-    badgeRow.className = "list-card__badges";
-    badgeRow.appendChild(yearBadge);
-    badgeRow.appendChild(catBadge);
-
-    const name = document.createElement("div");
-    name.className = "list-card__name list-card__name--event";
-    name.textContent = "★ " + ev.name;
-
-    body.appendChild(badgeRow);
-    body.appendChild(name);
-
-    if (ev.description) {
-      const desc = document.createElement("div");
-      desc.className = "list-card__desc";
-      desc.textContent = ev.description.length > 120
-        ? ev.description.slice(0, 117) + "…"
-        : ev.description;
-      body.appendChild(desc);
-    }
-
-    card.appendChild(left);
-    card.appendChild(body);
-    card.addEventListener("click", () => openDetail(eventDetailHTML(ev)));
-    return card;
-  }
-
-  // ── Reveal animations on mobile ──────────────────────────────────────────
-  let revealObserver = null;
-  function setupRevealObserver() {
-    if (revealObserver) revealObserver.disconnect();
-    if (!("IntersectionObserver" in window)) {
-      timelineEl.querySelectorAll(".list-card").forEach((c) => c.classList.add("reveal"));
-      return;
-    }
-    revealObserver = new IntersectionObserver((entries) => {
-      entries.forEach((entry) => {
-        if (entry.isIntersecting) {
-          entry.target.classList.add("reveal");
-          revealObserver.unobserve(entry.target);
-        }
-      });
-    }, { rootMargin: "0px 0px -10% 0px" });
-    timelineEl.querySelectorAll(".list-card").forEach((c) => revealObserver.observe(c));
-  }
-
-  // ── Current-era tracking on scroll (mobile) ──────────────────────────────
-  let eraObserver = null;
-  function setupEraScrollObserver() {
-    if (eraObserver) eraObserver.disconnect();
+  // ── Scroll spy for the era nav ──────────────────────────────────────────
+  function setupSpy() {
+    if (spy) spy.disconnect();
     if (!("IntersectionObserver" in window)) return;
-
-    const headers = timelineEl.querySelectorAll(".list-era-head");
-    if (!headers.length) return;
-
-    const topbarH = topbar?.offsetHeight ?? 104;
-    eraObserver = new IntersectionObserver((entries) => {
-      entries.forEach((entry) => {
-        if (entry.isIntersecting) {
-          const era = entry.target.dataset.era;
-          if (era && currentEraEl) {
-            currentEraEl.textContent = ERA_DISPLAY[era] ?? era.replace(/-/g, " ");
-          }
-        }
+    const top = topbar.offsetHeight + 8;
+    spy = new IntersectionObserver((entries) => {
+      entries.forEach((en) => {
+        if (!en.isIntersecting) return;
+        setActiveEra(en.target.dataset.era);
       });
-    }, { rootMargin: `-${topbarH + 1}px 0px -70% 0px`, threshold: 0 });
-
-    headers.forEach((h) => eraObserver.observe(h));
+    }, { rootMargin: "-" + top + "px 0px -60% 0px", threshold: 0 });
+    chaptersEl.querySelectorAll(".chapter").forEach((c) => spy.observe(c));
+  }
+  function setActiveEra(id) {
+    eraNav.querySelectorAll(".era-link").forEach((a) => {
+      const on = a.dataset.era === id;
+      a.classList.toggle("active", on);
+      if (on) {
+        const target = a.offsetLeft - (eraNav.clientWidth - a.offsetWidth) / 2;
+        eraNav.scrollTo({ left: target, behavior: "smooth" });
+      }
+    });
+    $("currentEra").textContent = id ? eraById[id].title : "Adam to the Apostles";
   }
 
-  // ── Detail panel ─────────────────────────────────────────────────────────
-  function esc(s) {
-    return String(s ?? "").replace(/[&<>"']/g, (c) =>
-      ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+  // ── Selection ───────────────────────────────────────────────────────────
+  function applySelection() {
+    document.querySelectorAll(".is-selected, .is-related").forEach((n) => {
+      n.classList.remove("is-selected", "is-related");
+    });
+    if (!selected) return;
+    const mark = (kind, id, cls) => {
+      document.querySelectorAll('[data-kind="' + kind + '"][data-id="' + CSS.escape(id) + '"]')
+        .forEach((n) => n.classList.add(cls));
+    };
+    mark(selected.kind, selected.id, "is-selected");
+    if (selected.kind === "person") {
+      const p = byId[selected.id];
+      [].concat(p.parents || [], p.spouses || [], p.children || []).forEach((id) => mark("person", id, "is-related"));
+    } else if (selected.kind === "event") {
+      (eventById[selected.id].participants || []).forEach((id) => mark("person", id, "is-related"));
+      document.querySelectorAll('.eventline[data-event="' + CSS.escape(selected.id) + '"]')
+        .forEach((n) => n.classList.add("is-selected"));
+    }
   }
-  function field(key, val) {
-    if (!val) return "";
-    return `<div class="field"><div class="key">${esc(key)}</div><div class="val">${val}</div></div>`;
+
+  function select(kind, id, opts) {
+    const item = kind === "person" ? byId[id] : kind === "event" ? eventById[id] : bookById[id];
+    if (!item) return;
+    selected = { kind, id };
+    applySelection();
+    openDetail(kind === "person" ? personHTML(item) : kind === "event" ? eventHTML(item) : bookHTML(item));
+    try { history.replaceState(null, "", "#" + kind + "/" + id); } catch (e) {}
+    if (opts && opts.scroll) scrollToItem(kind, id);
   }
-  function relLinks(ids) {
-    if (!ids?.length) return "";
-    return ids.map((id) => {
+  function scrollToItem(kind, id) {
+    const n = document.querySelector('#chapters [data-kind="' + kind + '"][data-id="' + CSS.escape(id) + '"]');
+    if (!n) return;
+    const r = n.getBoundingClientRect();
+    const y = window.scrollY + r.top - topbar.offsetHeight - Math.min(180, window.innerHeight * 0.25);
+    window.scrollTo({ top: Math.max(0, y), behavior: "smooth" });
+  }
+
+  // Click / keyboard on any [data-kind] element
+  function activateFrom(target, opts) {
+    const n = target.closest("[data-kind]");
+    if (!n) return false;
+    select(n.dataset.kind, n.dataset.id, opts);
+    return true;
+  }
+  chaptersEl.addEventListener("click", (e) => { activateFrom(e.target); });
+  chaptersEl.addEventListener("keydown", (e) => {
+    if ((e.key === "Enter" || e.key === " ") && e.target.matches("[data-kind]")) {
+      e.preventDefault();
+      activateFrom(e.target);
+    }
+  });
+
+  // ── Tooltip ─────────────────────────────────────────────────────────────
+  const tip = $("tooltip");
+  const canHover = window.matchMedia("(hover: hover)").matches;
+  function tipHTML(kind, id) {
+    if (kind === "person") {
       const p = byId[id];
-      return `<a class="relation" data-id="${esc(id)}">${esc(p ? p.name : id)}</a>`;
-    }).join("");
+      return '<strong>' + esc(p.name) + '</strong>' +
+        '<span>' + esc(lifeText(p)) + ' \u00b7 ' + esc(ageText(p)) + '</span>' +
+        (p.reignStart != null ? '<span>Reigned ' + esc(fmtSpan(p.reignStart, p.reignEnd)) + '</span>' : '') +
+        '<span class="tip-muted">' + esc(p.role || CATS[p.category].label) + (p.tribe ? ' \u00b7 ' + esc(p.tribe) : '') + '</span>';
+    }
+    if (kind === "event") {
+      const ev = eventById[id];
+      return '<strong>' + esc(ev.name) + '</strong><span>' + esc(eventDateText(ev)) + '</span>' +
+        (ev.location ? '<span class="tip-muted">' + esc(ev.location) + '</span>' : '');
+    }
+    const b = bookById[id];
+    return '<strong>' + esc(b.name) + '</strong><span>' + esc(SECTION_LABELS[b.section] || "") + ' \u00b7 ' + b.chapters + ' chapters</span>';
   }
-  function tags(list) {
-    return (list||[]).map((t) => `<span class="tag">${esc(t)}</span>`).join("");
-  }
-
-  function personDetailHTML(p) {
-    const subtitle = [p.category?.replace(/-/g," "), p.era?.replace(/-/g," "), p.testament]
-      .filter(Boolean).join(" · ");
-    const dates = esc(fmtRange(p.birthYear, p.deathYear)) +
-      (p.textualAge ? ` &nbsp;·&nbsp; ${p.textualAge} yrs (text)` : "");
-    const reign = (p.reignStart != null && p.reignEnd != null)
-      ? esc(fmtRange(p.reignStart, p.reignEnd)) + ` (${p.reignEnd - p.reignStart} yr)` : "";
-    const certaintyMap = {
-      firm:        "Widely accepted academic date.",
-      approximate: "Mainstream academic estimate; scholars differ.",
-      textual:     "Derived from biblical genealogies (Genesis 5/11), not independent historical evidence.",
-      legendary:   "Not historically attested."
-    };
-    const refs = (p.references||[]).map((r) => `<li>${esc(r)}</li>`).join("");
-    return `
-      <h2>${esc(p.name)}</h2>
-      <div class="subtitle">${esc(subtitle)}</div>
-      ${field("Dates", dates)}
-      ${reign ? field("Reign", reign) : ""}
-      ${field("Book", esc(p.book||""))}
-      ${field("Parents",  relLinks(p.parents))}
-      ${field("Spouses",  relLinks(p.spouses))}
-      ${field("Children", relLinks(p.children))}
-      ${p.description ? `<div class="desc">${esc(p.description)}</div>` : ""}
-      ${refs ? field("References", `<ul class="refs">${refs}</ul>`) : ""}
-      ${p.tags?.length ? field("Tags", tags(p.tags)) : ""}
-      ${field("Certainty", esc(certaintyMap[p.dateCertainty]||""))}
-    `;
+  if (canHover) {
+    chaptersEl.addEventListener("mousemove", (e) => {
+      const row = e.target.closest(".row");
+      if (!row) { tip.hidden = true; return; }
+      if (tip.dataset.for !== row.dataset.kind + row.dataset.id) {
+        tip.innerHTML = tipHTML(row.dataset.kind, row.dataset.id);
+        tip.dataset.for = row.dataset.kind + row.dataset.id;
+      }
+      tip.hidden = false;
+      const w = tip.offsetWidth, h = tip.offsetHeight;
+      let x = e.clientX + 14, y = e.clientY + 16;
+      if (x + w > window.innerWidth - 8) x = e.clientX - w - 14;
+      if (y + h > window.innerHeight - 8) y = e.clientY - h - 12;
+      tip.style.transform = "translate(" + Math.max(8, x) + "px," + y + "px)";
+    });
+    chaptersEl.addEventListener("mouseleave", () => { tip.hidden = true; });
+    window.addEventListener("scroll", () => { tip.hidden = true; }, { passive: true });
   }
 
-  function eventDetailHTML(ev) {
-    const isSpan = ev.endYear != null && ev.endYear !== ev.year;
-    const dates  = isSpan ? fmt(ev.year)+"–"+fmt(ev.endYear) : fmt(ev.year);
-    const refs   = (ev.references||[]).map((r) => `<li>${esc(r)}</li>`).join("");
-    return `
-      <h2>${esc(ev.name)}</h2>
-      <div class="subtitle">${esc((ev.category||"event").replace(/-/g," "))} · ${esc(ev.testament||"")}</div>
-      ${field("Date", esc(dates))}
-      ${ev.description ? `<div class="desc">${esc(ev.description)}</div>` : ""}
-      ${ev.participants?.length ? field("People", relLinks(ev.participants)) : ""}
-      ${refs ? field("References", `<ul class="refs">${refs}</ul>`) : ""}
-      ${ev.tags?.length ? field("Tags", tags(ev.tags)) : ""}
-    `;
+  // ── Detail panel ────────────────────────────────────────────────────────
+  const detailPanel = $("detailPanel");
+  const detailContent = $("detailContent");
+  const detailScrim = $("detailScrim");
+
+  function fact(k, v) {
+    return v ? '<div class="fact"><dt>' + esc(k) + '</dt><dd>' + v + '</dd></div>' : "";
+  }
+  function personChip(id) {
+    const p = byId[id];
+    if (!p) return "";
+    return '<button type="button" class="rel cat-' + p.category + '" data-kind="person" data-id="' + esc(id) + '">' +
+      '<span class="swatch"></span>' + esc(p.name) + '</button>';
+  }
+  function chipRow(label, ids) {
+    ids = (ids || []).filter((id) => byId[id]);
+    if (!ids.length) return "";
+    return '<div class="rel-row"><span class="rel-label">' + esc(label) + '</span><div class="rel-chips">' +
+      ids.map(personChip).join("") + '</div></div>';
+  }
+  function section(title, inner) {
+    return inner ? '<section class="d-section"><h3>' + esc(title) + '</h3>' + inner + '</section>' : "";
+  }
+  function refLink(r) {
+    if (/^[1-3]?\s?[A-Z][a-z]+(\s[A-Z][a-z]+)*\s\d/.test(r) && !/background/.test(r)) {
+      return '<a href="https://www.biblegateway.com/passage/?search=' + encodeURIComponent(r.replace(/\s-\s/g, "-")) +
+        '" target="_blank" rel="noopener">' + esc(r) + '</a>';
+    }
+    return esc(r);
+  }
+  function refList(refs) {
+    return refs && refs.length ? '<ul class="refs">' + refs.map((r) => '<li>' + refLink(r) + '</li>').join("") + '</ul>' : "";
+  }
+  function tagList(list) {
+    return list && list.length ? '<div class="tags">' + list.map((t) =>
+      '<button type="button" class="tag" data-search="' + esc(t.replace(/-/g, " ")) + '">' + esc(t.replace(/-/g, " ")) + '</button>').join("") + '</div>' : "";
   }
 
-  function bookDetailHTML(b) {
-    const SECTION_LABELS = {
-      "torah": "Torah / Pentateuch",
-      "history": "Historical Books (OT)",
-      "wisdom": "Wisdom & Poetry",
-      "major-prophets": "Major Prophets",
-      "minor-prophets": "Minor Prophets",
-      "gospels": "Gospel",
-      "history-nt": "Historical Books (NT)",
-      "epistles": "Epistles",
-      "apocalypse": "Apocalypse",
-    };
-    const subtitle = [SECTION_LABELS[b.section] || b.section, b.testament,
-      b.chapters ? b.chapters + " ch" : ""].filter(Boolean).join(" · ");
-    const covers  = (b.coversFrom != null) ? fmtRange(b.coversFrom, b.coversTo) : "";
-    const written = (b.writtenFrom != null) ? fmtRange(b.writtenFrom, b.writtenTo) : "";
-    return `
-      <h2>${esc(b.name)}</h2>
-      <div class="subtitle">${esc(subtitle)}</div>
-      ${covers  ? field("Covers",   esc(covers))  : ""}
-      ${written ? field("Written",  esc(written)) : ""}
-      ${b.author ? field("Author", esc(b.author)) : ""}
-      ${b.description ? `<div class="desc">${esc(b.description)}</div>` : ""}
-    `;
+  function overlap(a, b) {
+    return Math.min(a.deathYear, b.deathYear) - Math.max(a.birthYear, b.birthYear);
+  }
+
+  function personHTML(p) {
+    const cat = CATS[p.category];
+    const era = eraById[p.era];
+    const cert = CERTAINTY[p.dateCertainty] || CERTAINTY.approximate;
+
+    const family = new Set([].concat(p.parents || [], p.spouses || [], p.children || [], [p.id]));
+    const siblings = [];
+    (p.parents || []).forEach((pid) => (byId[pid].children || []).forEach((c) => {
+      if (c !== p.id && siblings.indexOf(c) === -1) siblings.push(c);
+    }));
+    siblings.forEach((s) => family.add(s));
+
+    // Contemporaries: longest overlap, weighted toward the same era
+    const life = p.deathYear - p.birthYear;
+    const contemporaries = BT.people
+      .filter((q) => !family.has(q.id))
+      .map((q) => ({ q, o: overlap(p, q) / Math.max(1, Math.min(life, q.deathYear - q.birthYear)) + (q.era === p.era ? 0.5 : 0) }))
+      .filter((x) => overlap(p, x.q) >= Math.min(10, life / 2))
+      .sort((a, b) => b.o - a.o).slice(0, 8).map((x) => x.q.id);
+
+    const lifeEvents = BT.events
+      .filter((ev) => ev.year >= p.birthYear && ev.year <= p.deathYear && !(ev.endYear && ev.endYear - ev.year > 150))
+      .map((ev) => ({ ev, w: ((ev.participants || []).indexOf(p.id) !== -1 ? 0 : 2) + (isWorld(ev) ? 1 : 0) }))
+      .sort((a, b) => a.w - b.w || a.ev.year - b.ev.year).slice(0, 7)
+      .sort((a, b) => a.ev.year - b.ev.year);
+
+    const book = (BT.books || []).find((b) => b.name === p.book);
+    const reign = p.reignStart != null
+      ? esc(fmtSpan(p.reignStart, p.reignEnd)) + (p.reignEnd - p.reignStart >= 1 ? ' <span class="muted">(' + (p.reignEnd - p.reignStart) + ' years)</span>' : ' <span class="muted">(under a year)</span>')
+      : "";
+
+    return '' +
+      '<header class="d-head cat-' + p.category + '">' +
+        '<div class="d-kicker"><span class="swatch"></span>' + esc(cat.label) + ' \u00b7 ' + esc(era.title) + '</div>' +
+        '<h2>' + esc(p.name) + '</h2>' +
+        (p.alsoKnownAs ? '<p class="d-aka">also called ' + esc(p.alsoKnownAs) + '</p>' : '') +
+        (p.meaning ? '<p class="d-meaning">\u201c' + esc(p.meaning) + '\u201d</p>' : '') +
+      '</header>' +
+      '<dl class="facts">' +
+        fact("Lived", esc(lifeText(p))) +
+        fact("Age", esc(ageText(p)) + (p.textualAge ? ' <span class="muted">(as recorded)</span>' : '')) +
+        fact("Reign", reign) +
+        fact("Role", esc(p.role || "")) +
+        fact("Tribe / people", esc(p.tribe || "")) +
+        fact("Places", esc(p.place || "")) +
+        fact("Main source", book
+          ? '<button type="button" class="link" data-kind="book" data-id="' + esc(book.id) + '">' + esc(p.book) + '</button>'
+          : esc(p.book || "")) +
+      '</dl>' +
+      (p.keyVerse ? '<blockquote class="verse"><p>' + esc(p.keyVerse.text) + '</p><cite>' + esc(p.keyVerse.ref) + ' \u00b7 KJV</cite></blockquote>' : '') +
+      (p.description ? '<p class="d-desc">' + esc(p.description) + '</p>' : '') +
+      section("Known for", p.knownFor ? '<ul class="known">' + p.knownFor.map((k) => '<li>' + esc(k) + '</li>').join("") + '</ul>' : "") +
+      section("Family", chipRow("Parents", p.parents) + chipRow("Married", p.spouses) + chipRow("Siblings", siblings) + chipRow("Children", p.children)) +
+      section("In their lifetime", lifeEvents.length ? '<ul class="life-events">' + lifeEvents.map((x) =>
+        '<li><button type="button" class="life-event' + (isWorld(x.ev) ? ' is-world' : '') + '" data-kind="event" data-id="' + esc(x.ev.id) + '">' +
+        '<span class="le-date">' + esc(fmt(x.ev.year)) + '</span><span class="le-name">' + esc(x.ev.name) + '</span>' +
+        '<span class="le-age">' + (yearsBetween(p.birthYear, x.ev.year) > 0 ? 'age ' + yearsBetween(p.birthYear, x.ev.year) : '') + '</span></button></li>').join("") + '</ul>' : "") +
+      section("Contemporaries", contemporaries.length ? '<div class="rel-chips">' + contemporaries.map(personChip).join("") + '</div>' : "") +
+      section("How we date this",
+        '<p class="cert cert-' + p.dateCertainty + '"><span class="cert-badge">' + esc(cert.label) + '</span> ' + esc(cert.text) + '</p>' +
+        (p.dateNote ? '<p class="d-note">' + esc(p.dateNote) + '</p>' : '')) +
+      section("Read the story", refList(p.references)) +
+      section("Topics", tagList(p.tags));
+  }
+
+  function eventHTML(ev) {
+    const era = eraById[ev._era];
+    const during = BT.people.filter((p) => (ev.participants || []).indexOf(p.id) !== -1).map((p) => p.id);
+    return '' +
+      '<header class="d-head d-head--event' + (isWorld(ev) ? ' is-world' : '') + '">' +
+        '<div class="d-kicker"><span class="swatch swatch--event"></span>' +
+          esc(isWorld(ev) ? "World history" : "Event") + ' \u00b7 ' + esc(era.title) + '</div>' +
+        '<h2>' + esc(ev.name) + '</h2>' +
+      '</header>' +
+      '<dl class="facts">' +
+        fact("Date", esc(eventDateText(ev))) +
+        fact("Place", esc(ev.location || "")) +
+        fact("Kind", esc((ev.category || "event").replace(/-/g, " "))) +
+      '</dl>' +
+      (ev.description ? '<p class="d-desc">' + esc(ev.description) + '</p>' : '') +
+      section("People involved", during.length ? '<div class="rel-chips">' + during.map(personChip).join("") + '</div>' : "") +
+      section("Read the story", refList(ev.references)) +
+      section("Topics", tagList(ev.tags));
+  }
+
+  function bookHTML(b) {
+    const people = BT.people.filter((p) => p.book === b.name).sort((a, c) => a.birthYear - c.birthYear).slice(0, 24).map((p) => p.id);
+    return '' +
+      '<header class="d-head d-head--book">' +
+        '<div class="d-kicker"><span class="swatch swatch--book"></span>' +
+          esc(SECTION_LABELS[b.section] || b.section) + ' \u00b7 ' + (b.testament === "OT" ? "Old Testament" : "New Testament") + '</div>' +
+        '<h2>' + esc(b.name) + '</h2>' +
+        '<p class="d-aka">Book ' + b.order + ' of 66 \u00b7 ' + b.chapters + (b.chapters === 1 ? ' chapter' : ' chapters') + '</p>' +
+      '</header>' +
+      '<dl class="facts">' +
+        fact("Covers", b.coversFrom != null && b.coversTo != null && b.coversTo - b.coversFrom >= 2 ? esc("c. " + fmtSpan(b.coversFrom, b.coversTo)) : "") +
+        fact("Written", b.writtenFrom != null ? esc("c. " + (b.writtenTo != null && b.writtenTo !== b.writtenFrom ? fmtSpan(b.writtenFrom, b.writtenTo) : fmt(b.writtenFrom))) : "") +
+        fact("Author", esc(b.author || "")) +
+      '</dl>' +
+      (b.description ? '<p class="d-desc">' + esc(b.description) + '</p>' : '') +
+      section("People whose story is told here", people.length ? '<div class="rel-chips">' + people.map(personChip).join("") + '</div>' : "") +
+      section("Read it", '<ul class="refs"><li><a href="https://www.biblegateway.com/passage/?search=' + encodeURIComponent(b.name + " 1") +
+        '" target="_blank" rel="noopener">' + esc(b.name) + ' 1</a></li></ul>');
   }
 
   function openDetail(html) {
     detailContent.innerHTML = html;
+    detailContent.scrollTop = 0;
+    detailPanel.scrollTop = 0;
     detailPanel.classList.add("open");
     detailPanel.setAttribute("aria-hidden", "false");
     detailScrim.classList.add("open");
-    detailContent.querySelectorAll("a.relation").forEach((a) => {
-      a.addEventListener("click", (e) => {
-        e.preventDefault();
-        const id = a.dataset.id;
-        if (byId[id]) { selectPerson(id); scrollToPerson(id); }
-      });
-    });
+    document.body.classList.add("detail-open");
   }
   function closeDetail() {
     detailPanel.classList.remove("open");
     detailPanel.setAttribute("aria-hidden", "true");
     detailScrim.classList.remove("open");
-    timelineEl.querySelectorAll(".person.selected, .list-card.selected")
-      .forEach((el) => el.classList.remove("selected"));
-    selectedId = null;
+    document.body.classList.remove("detail-open");
+    selected = null;
+    applySelection();
+    try { history.replaceState(null, "", location.pathname + location.search); } catch (e) {}
   }
-  function selectPerson(id) {
-    selectedId = id;
-    timelineEl.querySelectorAll(".person.selected, .list-card.selected")
-      .forEach((el) => el.classList.remove("selected"));
-    const sel = timelineEl.querySelector(`[data-id="${id}"]`);
-    if (sel) sel.classList.add("selected");
-    openDetail(personDetailHTML(byId[id]));
-  }
-  function selectEvent(id) {
-    const ev = eventById[id];
-    if (ev) openDetail(eventDetailHTML(ev));
-  }
-  function selectBook(id) {
-    const b = bookById[id];
-    if (b) openDetail(bookDetailHTML(b));
-  }
-  function scrollToPerson(id) {
-    const el = timelineEl.querySelector(`[data-id="${id}"]`);
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const targetY = window.scrollY + rect.top - (topbar?.offsetHeight ?? 104) - 16;
-    window.scrollTo({ top: Math.max(0, targetY), behavior: "smooth" });
-  }
-
-  // ── Drawer ───────────────────────────────────────────────────────────────
-  function openDrawer() {
-    filterDrawer.classList.add("open");
-    filterDrawer.setAttribute("aria-hidden", "false");
-    drawerScrim.classList.add("open");
-    menuToggle.setAttribute("aria-expanded", "true");
-  }
-  function closeDrawer() {
-    filterDrawer.classList.remove("open");
-    filterDrawer.setAttribute("aria-hidden", "true");
-    drawerScrim.classList.remove("open");
-    menuToggle.setAttribute("aria-expanded", "false");
-  }
-  menuToggle.addEventListener("click", () =>
-    filterDrawer.classList.contains("open") ? closeDrawer() : openDrawer());
-  closeDrawerBtn.addEventListener("click", closeDrawer);
-  drawerScrim.addEventListener("click", closeDrawer);
-
-  closeDetailBtn.addEventListener("click", closeDetail);
+  detailContent.addEventListener("click", (e) => {
+    const tag = e.target.closest("[data-search]");
+    if (tag) {
+      searchInput.value = tag.dataset.search;
+      setSearch(tag.dataset.search);
+      if (window.innerWidth < 900) closeDetail();
+      return;
+    }
+    activateFrom(e.target, { scroll: true });
+  });
+  $("closeDetail").addEventListener("click", closeDetail);
   detailScrim.addEventListener("click", closeDetail);
 
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") {
-      if (filterDrawer.classList.contains("open")) { closeDrawer(); return; }
-      if (detailPanel.classList.contains("open"))  { closeDetail(); }
-    }
+  // ── Filter drawer ───────────────────────────────────────────────────────
+  const filterDrawer = $("filterDrawer");
+  const drawerScrim = $("drawerScrim");
+  const menuToggle = $("menuToggle");
+  function setDrawer(open) {
+    filterDrawer.classList.toggle("open", open);
+    filterDrawer.setAttribute("aria-hidden", String(!open));
+    drawerScrim.classList.toggle("open", open);
+    menuToggle.setAttribute("aria-expanded", String(open));
+  }
+  menuToggle.addEventListener("click", () => setDrawer(!filterDrawer.classList.contains("open")));
+  $("closeDrawer").addEventListener("click", () => setDrawer(false));
+  drawerScrim.addEventListener("click", () => setDrawer(false));
+
+  function buildChips(container, items, hiddenSet) {
+    container.innerHTML = "";
+    items.forEach((it) => {
+      const chip = el("button", "chip active" + (it.cls ? " " + it.cls : ""));
+      chip.type = "button";
+      chip.setAttribute("aria-pressed", "true");
+      if (it.swatch) chip.appendChild(el("span", "swatch"));
+      chip.appendChild(document.createTextNode(it.label));
+      chip.addEventListener("click", () => {
+        const on = hiddenSet.has(it.value);
+        if (on) hiddenSet.delete(it.value); else hiddenSet.add(it.value);
+        chip.classList.toggle("active", on);
+        chip.setAttribute("aria-pressed", String(on));
+        render();
+      });
+      container.appendChild(chip);
+    });
+  }
+  function buildFilterChips() {
+    buildChips($("categoryFilters"), CAT_ORDER.map((c) => ({ value: c, label: CATS[c].plural, cls: "cat-" + c, swatch: true })), state.hiddenCats);
+    buildChips($("eraFilters"), ERAS.map((e) => ({ value: e.id, label: e.nav })), state.hiddenEras);
+  }
+  buildFilterChips();
+
+  const TOGGLES = { toggleEvents: "showEvents", toggleWorld: "showWorld", toggleBooks: "showBooks",
+    toggleEst: "showEst", toggleOT: "showOT", toggleNT: "showNT" };
+  Object.keys(TOGGLES).forEach((id) => {
+    $(id).addEventListener("change", (e) => { state[TOGGLES[id]] = e.target.checked; render(); });
   });
 
-  // ── Theme handling ───────────────────────────────────────────────────────
-  function getTheme() {
-    return localStorage.getItem("bt-theme") || "auto";
+  function resetAll() {
+    state.search = ""; searchInput.value = "";
+    state.hiddenEras.clear(); state.hiddenCats.clear();
+    Object.keys(TOGGLES).forEach((id) => { state[TOGGLES[id]] = true; $(id).checked = true; });
+    buildFilterChips();
+    render();
   }
+  $("resetFilters").addEventListener("click", resetAll);
+
+  // ── Search ──────────────────────────────────────────────────────────────
+  const searchInput = $("search");
+  let searchTimer;
+  function setSearch(q) {
+    state.search = q.trim().toLowerCase();
+    render();
+    if (state.search) {
+      const first = chaptersEl.querySelector(".chapter");
+      if (first) window.scrollTo({ top: Math.max(0, resultNote.offsetTop - topbar.offsetHeight - 12) });
+    }
+  }
+  searchInput.addEventListener("input", () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => setSearch(searchInput.value), 160);
+  });
+
+  // ── View toggle ─────────────────────────────────────────────────────────
+  const viewToggle = $("viewToggle");
+  function setView(v, keepScroll) {
+    const anchor = keepScroll ? currentChapter() : null;
+    state.view = v;
+    viewToggle.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.view === v)));
+    try { localStorage.setItem("bt-view", v); } catch (e) {}
+    render();
+    if (anchor) {
+      const n = $("era-" + anchor);
+      if (n) window.scrollTo({ top: n.offsetTop - topbar.offsetHeight - 8 });
+    }
+  }
+  function currentChapter() {
+    const a = eraNav.querySelector(".era-link.active");
+    return a && window.scrollY > 300 ? a.dataset.era : null;
+  }
+  viewToggle.addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-view]");
+    if (b && b.dataset.view !== state.view) setView(b.dataset.view, true);
+  });
+
+  // ── Era nav: smooth scroll with topbar offset ───────────────────────────
+  eraNav.addEventListener("click", (e) => {
+    const a = e.target.closest(".era-link");
+    if (!a) return;
+    e.preventDefault();
+    const n = $("era-" + a.dataset.era);
+    if (n) window.scrollTo({ top: n.offsetTop - topbar.offsetHeight - 8, behavior: "smooth" });
+  });
+  $("brandLink").addEventListener("click", (e) => {
+    e.preventDefault();
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  });
+
+  // ── Theme ───────────────────────────────────────────────────────────────
+  const themeChips = $("themeChips");
   function applyTheme(t) {
     if (t === "auto") document.documentElement.removeAttribute("data-theme");
     else document.documentElement.setAttribute("data-theme", t);
     try { localStorage.setItem("bt-theme", t); } catch (e) {}
-    updateThemeChips(t);
-  }
-  function updateThemeChips(active) {
-    if (!themeChips) return;
-    themeChips.querySelectorAll(".chip").forEach((c) => {
-      c.classList.toggle("active", c.dataset.themeValue === active);
-    });
+    themeChips.querySelectorAll(".chip").forEach((c) => c.classList.toggle("active", c.dataset.themeValue === t));
   }
   function effectiveTheme() {
-    const explicit = document.documentElement.getAttribute("data-theme");
-    if (explicit) return explicit;
-    return matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    return document.documentElement.getAttribute("data-theme") ||
+      (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
   }
-  themeToggle.addEventListener("click", () => {
-    const next = effectiveTheme() === "dark" ? "light" : "dark";
-    applyTheme(next);
+  $("themeToggle").addEventListener("click", () => applyTheme(effectiveTheme() === "dark" ? "light" : "dark"));
+  themeChips.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-theme-value]");
+    if (b) applyTheme(b.dataset.themeValue);
   });
-  themeChips?.addEventListener("click", (e) => {
-    const btn = e.target.closest(".chip[data-theme-value]");
-    if (btn) applyTheme(btn.dataset.themeValue);
-  });
-  applyTheme(getTheme());
+  let savedTheme = "auto";
+  try { savedTheme = localStorage.getItem("bt-theme") || "auto"; } catch (e) {}
+  applyTheme(savedTheme);
 
-  // ── Zoom ─────────────────────────────────────────────────────────────────
-  function setZoom(z) {
-    zoom = Math.min(2, Math.max(0.4, Math.round(z * 10) / 10));
-    zoomSlider.value = zoom;
-    render();
+  // ── Keyboard ────────────────────────────────────────────────────────────
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      if (filterDrawer.classList.contains("open")) setDrawer(false);
+      else if (detailPanel.classList.contains("open")) closeDetail();
+      else if (document.activeElement === searchInput) searchInput.blur();
+    } else if (e.key === "/" && !/^(INPUT|TEXTAREA)$/.test(document.activeElement.tagName)) {
+      e.preventDefault();
+      searchInput.focus();
+    }
+  });
+
+  // ── Scroll-driven chrome ────────────────────────────────────────────────
+  const topbar = $("topbar");
+  const scrollProgress = $("scrollProgress");
+  const scrollTopBtn = $("scrollTopBtn");
+  function onScroll() {
+    const max = document.documentElement.scrollHeight - window.innerHeight;
+    scrollProgress.style.transform = "scaleX(" + (max > 0 ? window.scrollY / max : 0) + ")";
+    topbar.classList.toggle("scrolled", window.scrollY > 8);
+    scrollTopBtn.classList.toggle("show", window.scrollY > 900);
+    if (window.scrollY < 200) setActiveEra(null);
   }
-  zoomSlider.addEventListener("input", () => setZoom(parseFloat(zoomSlider.value)));
-  zoomInBtn.addEventListener("click",  () => setZoom(zoom + 0.2));
-  zoomOutBtn.addEventListener("click", () => setZoom(zoom - 0.2));
+  window.addEventListener("scroll", onScroll, { passive: true });
+  scrollTopBtn.addEventListener("click", () => window.scrollTo({ top: 0, behavior: "smooth" }));
 
-  // ── Toggles + search ─────────────────────────────────────────────────────
-  toggleEvents.addEventListener("change",  () => { state.showEvents  = toggleEvents.checked;  render(); });
-  toggleTextual.addEventListener("change", () => { state.showTextual = toggleTextual.checked; render(); });
-  toggleOT.addEventListener("change",      () => { state.showOT      = toggleOT.checked;      render(); });
-  toggleNT.addEventListener("change",      () => { state.showNT      = toggleNT.checked;      render(); });
-  const toggleWorld = $("toggleWorld");
-  const toggleBooks = $("toggleBooks");
-  toggleWorld?.addEventListener("change", () => { state.showWorld = toggleWorld.checked; render(); });
-  toggleBooks?.addEventListener("change", () => { state.showBooks = toggleBooks.checked; render(); });
-
-  let searchTimer;
-  searchInput.addEventListener("input", () => {
-    clearTimeout(searchTimer);
-    searchTimer = setTimeout(() => { state.search = searchInput.value.trim(); render(); }, 150);
-  });
-
-  resetBtn.addEventListener("click", () => {
-    state.search = ""; searchInput.value = "";
-    state.hiddenEras.clear(); state.hiddenCats.clear();
-    eraContainer.querySelectorAll(".chip").forEach((c) => c.classList.add("active"));
-    catContainer.querySelectorAll(".chip").forEach((c) => c.classList.add("active"));
-    state.showEvents  = true; toggleEvents.checked  = true;
-    state.showTextual = true; toggleTextual.checked = true;
-    state.showOT      = true; toggleOT.checked      = true;
-    state.showNT      = true; toggleNT.checked      = true;
-    state.showWorld   = true; if (toggleWorld) toggleWorld.checked = true;
-    state.showBooks   = true; if (toggleBooks) toggleBooks.checked = true;
-    setZoom(1);
-    render();
-  });
-
-  // ── Resize ───────────────────────────────────────────────────────────────
-  let resizeTimer;
-  window.addEventListener("resize", () => {
-    clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(render, 120);
-  });
-
-  // ── Scroll-driven UI: progress bar, topbar elevation, FAB ────────────────
-  function updateScrollUI() {
-    const docHeight = document.documentElement.scrollHeight - window.innerHeight;
-    const pct = docHeight > 0 ? (window.scrollY / docHeight) * 100 : 0;
-    if (scrollProgress) scrollProgress.style.width = pct + "%";
-
-    const scrolled = window.scrollY > 8;
-    topbar?.classList.toggle("scrolled", scrolled);
-
-    if (scrollTopBtn) scrollTopBtn.classList.toggle("show", window.scrollY > 600);
+  function syncTopbarHeight() {
+    document.documentElement.style.setProperty("--topbar-h", topbar.offsetHeight + "px");
   }
-  window.addEventListener("scroll", updateScrollUI, { passive: true });
-  scrollTopBtn?.addEventListener("click", () => window.scrollTo({ top: 0, behavior: "smooth" }));
+  if ("ResizeObserver" in window) new ResizeObserver(syncTopbarHeight).observe(topbar);
+  window.addEventListener("resize", syncTopbarHeight);
 
-  // ── Boot ─────────────────────────────────────────────────────────────────
+  // ── Hero: stats and legend ──────────────────────────────────────────────
+  function buildHero() {
+    const stats = [
+      [BT.people.length, "people"],
+      [BT.events.length, "events"],
+      [(BT.books || []).length, "books"],
+      ["4,100", "years"]
+    ];
+    $("stats").innerHTML = stats.map((s) => '<div><dt>' + esc(s[1]) + '</dt><dd>' + esc(s[0]) + '</dd></div>').join("");
+
+    const cats = [["patriarch", "Patriarchs and matriarchs"], ["judge", "Judges"], ["king-judah", "Kings of Judah"],
+      ["king-israel", "Kings of Israel"], ["prophet", "Prophets"], ["priest", "Priests"], ["apostle", "Jesus and the apostles"],
+      ["queen", "Queens"], ["foreign-king", "Foreign rulers and others"]];
+    $("legend").innerHTML =
+      '<div class="legend-block"><h2>Who</h2><ul class="legend-list">' +
+        cats.map((c) => '<li class="cat-' + c[0] + '"><span class="swatch"></span>' + esc(c[1]) + '</li>').join("") +
+      '</ul></div>' +
+      '<div class="legend-block"><h2>How to read a bar</h2><ul class="legend-list legend-marks">' +
+        '<li><span class="lg lg-life"></span>Lifetime</li>' +
+        '<li><span class="lg lg-reign"></span>Years on the throne</li>' +
+        '<li><span class="lg lg-est"></span>Faded end: best-guess year</li>' +
+        '<li><span class="lg lg-text"></span>Hatched: ages from Genesis</li>' +
+        '<li><span class="lg lg-event"></span>Event</li>' +
+        '<li><span class="lg lg-book"></span>Book of the Bible</li>' +
+      '</ul></div>';
+  }
+
+  // ── Boot ────────────────────────────────────────────────────────────────
   function boot() {
+    let v = null;
+    try { v = localStorage.getItem("bt-view"); } catch (e) {}
+    state.view = v === "chart" || v === "cards" ? v : "chart";
+    viewToggle.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.view === state.view)));
+    buildHero();
+    syncTopbarHeight();
     render();
-    updateScrollUI();
+    onScroll();
+
+    const m = /^#(person|event|book)\/(.+)$/.exec(location.hash);
+    if (m) {
+      const id = decodeURIComponent(m[2]);
+      select(m[1], id);
+      requestAnimationFrame(() => {
+        const n = document.querySelector('#chapters [data-kind="' + m[1] + '"][data-id="' + CSS.escape(id) + '"]');
+        if (n) window.scrollTo({ top: Math.max(0, window.scrollY + n.getBoundingClientRect().top - topbar.offsetHeight - 160) });
+      });
+    }
   }
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", boot);
-  } else {
-    boot();
-  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
+  else boot();
 })();
